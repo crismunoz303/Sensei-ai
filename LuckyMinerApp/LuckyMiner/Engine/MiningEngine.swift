@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 @MainActor
 final class MiningEngine: ObservableObject {
@@ -158,17 +159,16 @@ final class MiningEngine: ObservableObject {
             let task = Task.detached(
                 priority: mode == .max ? .userInitiated : .utility
             ) { [weak self, weak stratum] in
-                var nonce = UInt32(worker)
-                let stride = UInt32(workers)
+                var cursor = UInt64(worker)
+                var header = StratumWorkBuilder.header(work, nonce: 0)
+                let stride = UInt64(workers)
                 var localHashes: UInt64 = 0
                 var localBest = 0
 
-                while !Task.isCancelled {
-                    let header = StratumWorkBuilder.header(
-                        work,
-                        nonce: nonce
-                    )
-                    let digest = SHA256Core.doubleHash(header)
+                while !Task.isCancelled && cursor <= UInt64(UInt32.max) {
+                    let nonce = UInt32(cursor)
+                    BitcoinHasher.writeNonceLE(nonce, into: &header)
+                    let digest = Array(SHA256.hash(data: SHA256.hash(data: header)))
                     let zeroBits = BitcoinHasher.leadingZeroBits(digest)
                     let numericValue = StratumWorkBuilder.numericHashValue(
                         digest
@@ -177,7 +177,7 @@ final class MiningEngine: ObservableObject {
                     localBest = Swift.max(localBest, zeroBits)
                     localHashes &+= 1
 
-                    if numericValue <= work.shareTarget {
+                    if numericValue <= work.shareTarget && SHA256Core.doubleHash(header) == digest {
                         let share = StratumShare(
                             worker: await MainActor.run {
                                 stratum?.workerName ?? ""
@@ -209,7 +209,7 @@ final class MiningEngine: ObservableObject {
                         }
                     }
 
-                    nonce &+= stride
+                    cursor += stride
 
                     if localHashes % 512 == 0 {
                         let reportHashes = localHashes
